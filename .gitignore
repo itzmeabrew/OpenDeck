@@ -1,0 +1,11 @@
+android/.gradle/
+android/local.properties
+android/**/build/
+desktop-agent/target/
+desktop-agent/tools/aoa-probe/target/
+agent.json
+certificate.der
+private-key.der
+
+android/.idea
+tools/aoa-probe/target
