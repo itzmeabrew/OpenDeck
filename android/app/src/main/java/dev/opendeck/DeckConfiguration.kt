@@ -12,8 +12,8 @@ data class Pairing(val url: String, val pin: String, val token: String) {
     fun request(): Request {
         require(url.startsWith("wss://")) { "Use a wss:// URL" }
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
-        require(request.url.encodedPath == "/opendeck/v1" && request.url.query == null &&
-            request.url.fragment == null && request.url.username.isEmpty() && request.url.password.isEmpty()
+        require(
+            request.url.encodedPath == "/opendeck/v1" && request.url.query == null && request.url.fragment == null && request.url.username.isEmpty() && request.url.password.isEmpty()
         ) { "Use /opendeck/v1 without credentials or query parameters" }
         require(pin.matches(HEX_64) && token.matches(HEX_64)) {
             "Enter a 64-character hex fingerprint and token"
@@ -33,13 +33,18 @@ val defaultProfiles = """
     "name": "Views",
     "columns": 4,
     "buttons": [
-      {"action_id": "view-1", "label": "Passenger 1"},
-      {"action_id": "view-2", "label": "Passenger 2"},
-      {"action_id": "view-3", "label": "Passenger 3"},
-      {"action_id": "view-4", "label": "Passenger 4"},
-      {"action_id": "view-5", "label": "MCDU · 5"},
-      {"action_id": "view-9", "label": "FAP / Overhead · 9"},
-      {"action_id": "view-0", "label": "FAP / Overhead · 0"}
+      {"action_id": "cut", "label": "Cut"},
+      {"action_id": "copy", "label": "Copy"},
+      {"action_id": "paste", "label": "Paste"},
+      {"action_id": "terminal", "label": "Terminal"},
+      {"action_id": "view-1", "label": "PAX 1"},
+      {"action_id": "view-2", "label": "PAX 2"},
+      {"action_id": "view-3", "label": "PAX 3"},
+      {"action_id": "view-4", "label": "PAX 4"},
+      {"action_id": "view-5", "label": "MCDU 5"},
+      {"action_id": "view-9", "label": "FAP 9"},
+      {"action_id": "view-0", "label": "OHP 0"},
+      {"action_id": "task-manager", "label": "Task Manager"}
     ]
   }
 ]

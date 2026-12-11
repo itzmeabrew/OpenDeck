@@ -37,6 +37,13 @@ data class MixerState(
     val error: String? = null
 )
 
+data class MetricsSample(
+    val receivedAt: Long,
+    val cpu: Double?, val temperature: Double?, val memoryUsed: Long, val memoryTotal: Long,
+    val gpu: Double?, val gpuTemperature: Double?, val gpuFan: Double?,
+    val networkRx: Double?, val networkTx: Double?, val diskRead: Double?, val diskWrite: Double?
+)
+
 class DeckViewModel(application: Application) : AndroidViewModel(application) {
     // Preferences keep pairing and profiles across app restarts.
     private val preferences = application.getSharedPreferences("deck", Context.MODE_PRIVATE)
@@ -45,10 +52,30 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
     private var socket: WebSocket? = null
     private var retryDelay = 1_000L
     private val requests = mutableMapOf<String, String>()
+    private val requestTimeouts = mutableMapOf<String, Runnable>()
     private val reconnect = Runnable { connect() }
+
+    private fun scheduleTimeout(id: String, action: () -> Unit) {
+        val timeout = Runnable {
+            requestTimeouts.remove(id)
+            action()
+        }
+        requestTimeouts[id] = timeout
+        handler.postDelayed(timeout, 5_000L)
+    }
+
+    private fun cancelTimeout(id: String?) {
+        if (id != null) requestTimeouts.remove(id)?.let(handler::removeCallbacks)
+    }
+
+    private fun cancelRequestTimeouts() {
+        requestTimeouts.values.forEach(handler::removeCallbacks)
+        requestTimeouts.clear()
+    }
 
     val state = MutableLiveData(DeckState())
     val metrics = MutableLiveData("Waiting for metrics…")
+    val metricsSample = MutableLiveData<MetricsSample?>(null)
     private var metricsRequest: String? = null
     private var masterRequest: String? = null
     val mixer = MutableLiveData(MixerState())
@@ -66,6 +93,7 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
         val connection = socket ?: return
         val current = mixer.value ?: return
         if (state.value?.connected != true || !current.supported) return
+        cancelTimeout(mixerRequest)
         val id = UUID.randomUUID().toString()
         mixerRequest = id
         mixerRows.clear()
@@ -76,12 +104,12 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             disconnected(connection, true)
             return
         }
-        handler.postDelayed({
+        scheduleTimeout(id) {
             if (socket === connection && mixerRequest == id) {
                 mixerRequest = null
                 mixer.value = mixer.value?.copy(loading = false, error = "Mixer request timed out")
             }
-        }, 5_000L)
+        }
     }
 
     fun setMixer(row: MixerRow, percent: Int) {
@@ -98,12 +126,12 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             disconnected(connection, true)
             return
         }
-        handler.postDelayed({
+        scheduleTimeout(id) {
             if (socket === connection && mixerRequest == id) {
                 mixerRequest = null
                 refreshMixer()
             }
-        }, 5_000L)
+        }
     }
 
     fun requestMaster(percent: Int? = null) {
@@ -125,13 +153,13 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             disconnected(connection, true)
             return
         }
-        handler.postDelayed({
+        scheduleTimeout(id) {
             if (masterRequest == id && socket === connection) {
                 masterRequest = null
                 state.value = state.value?.copy(masterPending = false, masterPercent = null, masterError = "Volume request timed out")
                 requestMaster()
             }
-        }, 5_000L)
+        }
     }
     var pairing = Pairing(
         preferences.getString("url", "").orEmpty(),
@@ -145,7 +173,16 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             val numberedDefault = listOf(Profile("Views", 4, listOf(1, 2, 3, 4, 5, 9, 0).map {
                 DeckButton("view-$it", "View $it", "")
             }))
-            if (parseProfiles(saved) == oldDefault || parseProfiles(saved) == numberedDefault) defaultProfiles else saved
+            val previousDefault = parseProfiles(defaultProfiles).map { profile ->
+                profile.copy(buttons = profile.buttons.filterNot { it.actionId in setOf("cut", "copy", "paste", "terminal", "task-manager") })
+            }
+            val previousWithClipboard = parseProfiles(defaultProfiles).map { profile ->
+                profile.copy(buttons = profile.buttons.filterNot { it.actionId in setOf("terminal", "task-manager") })
+            }
+            val previousWithTerminal = parseProfiles(defaultProfiles).map { profile ->
+                profile.copy(buttons = profile.buttons.filterNot { it.actionId == "task-manager" })
+            }
+            if (parseProfiles(saved) in listOf(oldDefault, numberedDefault, previousDefault, previousWithClipboard, previousWithTerminal)) defaultProfiles else saved
         }
         private set
     var profiles = parseProfiles(profileJson)
@@ -210,14 +247,14 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
         requests[id] = button.actionId
         state.value = current.copy(pending = requests.values.toSet(), results = current.results - button.actionId)
         // A timeout cannot tell us whether the shortcut ran, so the request is never replayed.
-        handler.postDelayed({
+        scheduleTimeout(id) {
             if (requests.remove(id) != null) {
                 state.value = state.value?.copy(
                     results = state.value?.results.orEmpty() + (button.actionId to "Execution unknown"),
                     pending = requests.values.toSet()
                 )
             }
-        }, 5_000L)
+        }
     }
 
     fun requestMetrics() {
@@ -226,6 +263,7 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             metrics.value = "Disconnected"
             return
         }
+        if (metricsRequest != null) return
         // Track the latest request so a delayed response cannot overwrite newer metrics.
         val id = UUID.randomUUID().toString()
         metricsRequest = id
@@ -233,12 +271,22 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
         if (!connection.send(message.toString())) {
             connection.cancel()
             disconnected(connection, true)
+            return
+        }
+        scheduleTimeout(id) {
+            if (socket === connection && metricsRequest == id) {
+                metricsRequest = null
+                metricsSample.value = null
+                metrics.value = "Metrics request timed out"
+            }
         }
     }
 
     fun stopMetrics() {
+        cancelTimeout(metricsRequest)
         metricsRequest = null
         metrics.value = "Waiting for metrics…"
+        metricsSample.value = null
     }
 
     private fun connect() {
@@ -305,6 +353,7 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             }
             "volume_mixer_end" -> {
                 if (message.optString("id") != mixerRequest) return
+                cancelTimeout(mixerRequest)
                 mixerRequest = null
                 mixer.value = if (message.has("error")) MixerState(supported = true, error = "Mixer unavailable")
                     else MixerState(supported = true, snapshot = message.optLong("snapshot_id"), rows = mixerRows.toList(), error = mixerNotice)
@@ -312,12 +361,14 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             }
             "volume_mixer_ack" -> {
                 if (message.optString("id") != mixerRequest) return
+                cancelTimeout(mixerRequest)
                 mixerRequest = null
                 if (message.has("error")) mixerNotice = "Volume change failed. Showing refreshed levels."
                 refreshMixer()
             }
             "volume_master" -> {
                 if (message.optString("id") != masterRequest) return
+                cancelTimeout(masterRequest)
                 masterRequest = null
                 if (message.has("error")) {
                     state.value = current.copy(masterPending = false, masterPercent = null, masterError = "Volume unavailable")
@@ -327,7 +378,9 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             "ack" -> {
-                val actionId = requests.remove(message.optString("id")) ?: return
+                val id = message.optString("id")
+                val actionId = requests.remove(id) ?: return
+                cancelTimeout(id)
                 val status = if (message.optBoolean("ok")) null else when (message.optString("error")) {
                     "unknown_action" -> "Action is missing from the agent allowlist"
                     "unsupported_version" -> "Agent rejected the protocol version"
@@ -345,17 +398,43 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             }
             "metrics" -> {
                 if (message.optString("id") != metricsRequest) return
+                cancelTimeout(metricsRequest)
                 metricsRequest = null
                 if (message.has("error")) {
+                    metricsSample.value = null
                     metrics.value = "Metrics unavailable"
                 } else {
+                    fun reading(key: String): Double? = message.optDouble(key, Double.NaN).takeIf { it.isFinite() && it >= 0 }
+                    metricsSample.value = MetricsSample(
+                        android.os.SystemClock.elapsedRealtime(),
+                        reading("cpu_percent"), reading("cpu_temperature_c"),
+                        message.optLong("memory_used_bytes"), message.optLong("memory_total_bytes"),
+                        reading("gpu_percent"), reading("gpu_temperature_c"), reading("gpu_fan_percent"),
+                        reading("network_rx_bytes_per_second"), reading("network_tx_bytes_per_second"),
+                        reading("disk_read_bytes_per_second"), reading("disk_write_bytes_per_second")
+                    )
                     val cpu = if (message.isNull("cpu_percent")) "Sampling…" else
                         String.format(java.util.Locale.getDefault(), "%.1f%%", message.optDouble("cpu_percent"))
+                    val temperature = message.optDouble("cpu_temperature_c", Double.NaN)
+                    val cpuDisplay = if (temperature.isFinite())
+                        String.format(java.util.Locale.getDefault(), "%s · Sensor %.1f°C", cpu, temperature)
+                    else cpu
                     val used = message.optLong("memory_used_bytes")
                     val total = message.optLong("memory_total_bytes")
                     metrics.value = String.format(java.util.Locale.getDefault(),
-                        "CPU %s\nRAM %.1f / %.1f GiB", cpu,
-                        used / 1073741824.0, total / 1073741824.0)
+                        "CPU %s\nRAM %.1f / %.1f GiB\n%s\n%s\n%s", cpuDisplay,
+                        used / 1073741824.0, total / 1073741824.0,
+                        if (message.isNull("network_rx_bytes_per_second") || message.isNull("network_tx_bytes_per_second"))
+                            "Network Measuring…" else String.format(java.util.Locale.getDefault(), "Network ↓ %.1f  ↑ %.1f KiB/s",
+                                message.optDouble("network_rx_bytes_per_second") / 1024.0, message.optDouble("network_tx_bytes_per_second") / 1024.0),
+                        if (message.isNull("disk_read_bytes_per_second") || message.isNull("disk_write_bytes_per_second"))
+                            "Disk Measuring…" else String.format(java.util.Locale.getDefault(), "Disk Read %.1f  Write %.1f KiB/s",
+                                message.optDouble("disk_read_bytes_per_second") / 1024.0, message.optDouble("disk_write_bytes_per_second") / 1024.0),
+                        listOf(
+                            if (message.isNull("gpu_percent")) null else "Load ${message.optInt("gpu_percent")}%",
+                            if (message.isNull("gpu_temperature_c")) null else "${message.optInt("gpu_temperature_c")}°C",
+                            if (message.isNull("gpu_fan_percent")) null else "Fan target ${message.optInt("gpu_fan_percent")}%"
+                        ).filterNotNull().joinToString(" · ").ifEmpty { "Unavailable" })
                 }
             }
         }
@@ -363,6 +442,7 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun disconnected(connection: WebSocket, retry: Boolean, reason: String? = null) {
         if (socket !== connection) return
+        cancelRequestTimeouts()
         socket = null
         val status = reason ?: "Disconnected. Reconnecting…"
         val results = state.value?.results.orEmpty() + requests.values.associateWith { "Execution unknown" }
@@ -373,6 +453,7 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
         mixerNotice = null
         mixer.value = MixerState()
         metrics.value = "Disconnected"
+        metricsSample.value = null
         state.value = DeckState(status, results = results)
         // Retry transient failures with exponential backoff, capped at 30 seconds.
         if (retry) {
@@ -384,6 +465,7 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
     private fun stopConnection() {
         // Cancel scheduled work and release the old client when pairing changes or the model ends.
         handler.removeCallbacksAndMessages(null)
+        requestTimeouts.clear()
         val old = socket
         socket = null
         old?.cancel()
@@ -392,6 +474,7 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             results = requests.values.associateWith { "Execution unknown" }
         )
         requests.clear()
+        metricsRequest = null
         masterRequest = null
         mixerRequest = null
         mixerNotice = null
@@ -405,4 +488,7 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
         stopConnection()
     }
 }
+
+
+
 

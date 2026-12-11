@@ -1,3 +1,4 @@
+mod gpu;
 mod actions;
 mod audio;
 mod metrics;
@@ -12,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use actions::{Action, Shortcut};
+use actions::{Action, Shortcut, Terminal};
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer},
     ServerConfig, ServerConnection, StreamOwned,
@@ -39,6 +40,8 @@ struct Config {
     certificate: PathBuf,
     private_key: PathBuf,
     shortcuts: BTreeMap<String, Vec<u16>>,
+    #[serde(default)]
+    terminal: bool,
 }
 
 #[derive(Deserialize)]
@@ -242,14 +245,14 @@ fn serve(
                         } else {
                             match metrics.sample() {
                                 Ok((cpu, used, total)) => {
-                                    json!({"v": 1, "type": "metrics", "id": id, "cpu_percent": cpu, "memory_used_bytes": used, "memory_total_bytes": total})
+                                    { let network = metrics.network(); let disk = metrics.disk(); let gpu = gpu::sample(); let gpu_usage = metrics.gpu_usage(); let cpu_temperature = metrics.cpu_temperature(); json!({"v": 1, "type": "metrics", "id": id, "cpu_percent": cpu, "cpu_temperature_c": cpu_temperature, "memory_used_bytes": used, "memory_total_bytes": total, "network_rx_bytes_per_second": network.map(|n| n.0), "network_tx_bytes_per_second": network.map(|n| n.1), "disk_read_bytes_per_second": disk.map(|d| d.0), "disk_write_bytes_per_second": disk.map(|d| d.1), "gpu_percent": gpu_usage.or_else(|| gpu.as_ref().and_then(|g| g.utilization.map(f64::from))), "gpu_temperature_c": gpu.as_ref().and_then(|g| g.temperature), "gpu_fan_percent": gpu.as_ref().and_then(|g| g.fan)}) }
                                 }
                                 Err(_) => {
                                     json!({"v": 1, "type": "metrics", "id": id, "error": "metrics_unavailable"})
                                 }
                             }
                         };
-                        println!("Metrics request processed.");
+
                         websocket.send(Message::Text(response.to_string().into()))?;
                         continue;
                     }
@@ -287,6 +290,25 @@ fn serve(
     }
 }
 
+fn bind_listener(address: &str) -> Result<TcpListener> {
+    let mut delay = 1;
+    let mut waiting_reported = false;
+    loop {
+        match TcpListener::bind(address) {
+            Ok(listener) => return Ok(listener),
+            Err(error) if error.raw_os_error() == Some(10049) => {
+                if !waiting_reported {
+                    eprintln!("Waiting for {address}. Enable USB tethering with the configured address.");
+                    waiting_reported = true;
+                }
+                std::thread::sleep(Duration::from_secs(delay));
+                delay = (delay * 2).min(5);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 fn run(config_path: &Path) -> Result<()> {
     // Resolve certificate and key paths relative to the selected configuration file.
     let config: Config = serde_json::from_slice(&fs::read(config_path)?)?;
@@ -306,6 +328,12 @@ fn run(config_path: &Path) -> Result<()> {
         }
         actions.insert(id, Box::new(Shortcut(keys)));
     }
+    if config.terminal {
+        if actions.contains_key("terminal") {
+            return Err("terminal action conflicts with a configured shortcut".into());
+        }
+        actions.insert("terminal".into(), Box::new(Terminal));
+    }
     let certificate = CertificateDer::from(fs::read(directory.join(config.certificate))?);
     let key = PrivateKeyDer::try_from(fs::read(directory.join(config.private_key))?)?;
     let tls = Arc::new(
@@ -314,25 +342,8 @@ fn run(config_path: &Path) -> Result<()> {
             .with_single_cert(vec![certificate], key)?,
     );
     let authorization = format!("Bearer {}", config.token);
-    let mut delay = 1;
-    let mut waiting_reported = false;
     loop {
-    let listener = loop {
-        match TcpListener::bind(&config.listen) {
-            Ok(listener) => break listener,
-            Err(error) if error.raw_os_error() == Some(10049) => {
-                if !waiting_reported {
-                    eprintln!("Waiting for {}. Enable USB tethering with the configured address.", config.listen);
-                    waiting_reported = true;
-                }
-                std::thread::sleep(Duration::from_secs(delay));
-                delay = (delay * 2).min(5);
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
-    delay = 1;
-    waiting_reported = false;
+    let listener = bind_listener(&config.listen)?;
     println!("OpenDeck listening on {}", listener.local_addr()?);
     println!("Waiting for a phone. Close this window to stop the agent.");
     // Serve one phone at a time; the listener waits for the next connection afterward.
@@ -347,7 +358,9 @@ fn run(config_path: &Path) -> Result<()> {
             }
             Err(error) => return Err(error.into()),
         };
-        println!("Incoming connection from {}.", socket.peer_addr()?);
+        if let Ok(peer) = socket.peer_addr() {
+            println!("Incoming connection from {peer}.");
+        }
         match serve(socket, Arc::clone(&tls), &authorization, &actions) {
             Ok(()) => {}
             Err(error)
@@ -363,6 +376,13 @@ fn run(config_path: &Path) -> Result<()> {
 }
 
 fn main() -> std::process::ExitCode {
+    // Keep the existing ring provider while dependencies enable multiple providers.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    if provider.install_default().is_err() {
+        eprintln!("OpenDeck: unable to select the TLS crypto provider.");
+        return std::process::ExitCode::FAILURE;
+    }
     // An explicit path overrides the default used when the executable is double-clicked.
     let argument = std::env::args_os().nth(1);
     let default_path = argument.is_none();
@@ -392,3 +412,8 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+
+
+
+
+

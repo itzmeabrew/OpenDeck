@@ -9,3 +9,4 @@ private-key.der
 
 android/.idea
 tools/aoa-probe/target
+android/.kotlin

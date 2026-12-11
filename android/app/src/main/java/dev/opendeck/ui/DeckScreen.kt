@@ -18,12 +18,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.Slider
@@ -44,7 +40,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,7 +64,14 @@ fun DeckScreen(state: DeckState, profiles: List<Profile>, selectedIndex: Int, on
                 tint = if (state.connected) Color(0xFF8DE3C1) else Color(0xFFFFC889),
                 modifier = Modifier.size(24.dp).semantics { liveRegion = LiveRegionMode.Polite }
             )
-            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = "OpenDeck",
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 8.dp)
+            )
+            Spacer(modifier = Modifier.weight(1f))
 
             ToolbarButton("Mixer", R.drawable.ic_mixer, onOpenMixer, modifier = Modifier.padding(end = 4.dp))
             ToolbarButton("Metrics", R.drawable.ic_metrics, onOpenMetrics, modifier = Modifier.padding(end = 4.dp))
@@ -85,7 +87,12 @@ fun DeckScreen(state: DeckState, profiles: List<Profile>, selectedIndex: Int, on
 
         var master by remember(state.masterPercent, state.connected) { mutableStateOf((state.masterPercent ?: 0).toFloat()) }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text("Master", color = Color.White)
+            Icon(
+                painter = painterResource(R.drawable.ic_volume),
+                contentDescription = "Master volume",
+                tint = Color.White,
+                modifier = Modifier.size(22.dp)
+            )
             Slider(value = master, onValueChange = { master = it }, onValueChangeFinished = { onSetMaster(master.toInt()) },
                 enabled = state.connected && state.masterPercent != null && !state.masterPending,
                 valueRange = 0f..100f, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
@@ -100,7 +107,7 @@ fun DeckScreen(state: DeckState, profiles: List<Profile>, selectedIndex: Int, on
                     .fillMaxWidth()
             ) {
                 val columns = minOf(
-                    profile.columns.coerceAtLeast(1), (this.maxWidth.value / 100f).toInt().coerceAtLeast(1)
+                    profile.columns.coerceAtLeast(1), (this.maxWidth.value / 120f).toInt().coerceAtLeast(1)
                 )
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns), modifier = Modifier
@@ -123,7 +130,7 @@ fun DeckScreen(state: DeckState, profiles: List<Profile>, selectedIndex: Int, on
 
                         DeckTileButton(
                             button = button, enabled = enabled, active = visualToggles[button.actionId] == true, detail = detail, onClick = {
-                                visualToggles[button.actionId] = visualToggles[button.actionId] != true
+                                if (button.actionId in viewActionIds) visualToggles[button.actionId] = visualToggles[button.actionId] != true
                                 onExecuteButton(button)
                             })
                     }
@@ -155,64 +162,42 @@ fun ToolbarButton(label: String, icon: Int, onClick: () -> Unit, modifier: Modif
     }
 }
 
-@Composable
-fun ProfileDropdown(profiles: List<Profile>, selectedIndex: Int,
-                    onSelectProfile: (Int) -> Unit, modifier: Modifier = Modifier) {
-    var expanded by remember { mutableStateOf(false) }
-    val currentProfileName = profiles.getOrNull(selectedIndex)?.name.orEmpty()
-
-    Box(modifier = modifier) {
-        Button(
-            onClick = { expanded = true }, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), colors = ButtonDefaults.buttonColors(
-                containerColor = Color.Transparent, contentColor = Color.White
-            ), modifier = Modifier.height(48.dp)
-        ) {
-            Text(
-                text = currentProfileName.ifEmpty { "Profile" }, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Normal
-            )
-            Icon(
-                imageVector = Icons.Default.ArrowDropDown, contentDescription = "Select profile", modifier = Modifier.padding(start = 2.dp)
-            )
-        }
-        DropdownMenu(
-            expanded = expanded, onDismissRequest = { expanded = false }) {
-            profiles.forEachIndexed { index, profile ->
-                DropdownMenuItem(text = { Text(profile.name) }, onClick = {
-                    expanded = false
-                    onSelectProfile(index)
-                })
-            }
-        }
-    }
-}
-
 private val viewActionIds = setOf("view-1", "view-2", "view-3", "view-4", "view-5", "view-9", "view-0")
+private val clipboardActionIds = setOf("cut", "copy", "paste", "terminal", "task-manager")
 
 @Composable
 fun DeckTileButton(button: DeckButton, enabled: Boolean, active: Boolean, detail: String,
                    onClick: () -> Unit, modifier: Modifier = Modifier) {
     val view = LocalView.current
     val text = remember(button, detail) {
-        listOf(button.icon, button.label, detail).filter { it.isNotBlank() }.joinToString("\n")
+        listOf(if (button.actionId in clipboardActionIds) "" else button.icon, button.label, detail).filter { it.isNotBlank() }.joinToString("\n")
     }
 
+    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
     Button(
         onClick = {
             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             onClick()
-        }, enabled = enabled, shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(
+        }, enabled = enabled, shape = RoundedCornerShape(5.dp), colors = ButtonDefaults.buttonColors(
             containerColor = if (active) Color(0xFF176149) else Color(0xFF25384A), contentColor = Color.White, disabledContainerColor = Color(0xFF26313C), disabledContentColor = Color(0xFFD0D9E2)
-        ), modifier = modifier
+        ), modifier = Modifier
             .fillMaxWidth()
-            .padding(4.dp)
+            .padding(1.dp)
             .aspectRatio(1f)
             .semantics {
                 liveRegion = LiveRegionMode.Polite
-                stateDescription = if (active) "Visual indicator on" else "Visual indicator off"
+                if (button.actionId in viewActionIds) {
+                    stateDescription = if (active) "Visual indicator on" else "Visual indicator off"
+                }
             }) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (button.icon.isBlank() && button.actionId in viewActionIds) {
+            if (button.actionId in clipboardActionIds || (button.icon.isBlank() && button.actionId in viewActionIds)) {
                 val icon = when (button.actionId) {
+                    "cut" -> R.drawable.ic_cut
+                    "copy" -> R.drawable.ic_copy
+                    "paste" -> R.drawable.ic_paste
+                    "terminal" -> R.drawable.ic_terminal
+                    "task-manager" -> R.drawable.ic_task_manager
                     "view-5" -> R.drawable.ic_mcdu
                     "view-9", "view-0" -> R.drawable.ic_overhead
                     else -> R.drawable.ic_viewfinder
@@ -224,10 +209,11 @@ fun DeckTileButton(button: DeckButton, enabled: Boolean, active: Boolean, detail
                 )
             }
             Text(text = text, textAlign = TextAlign.Center)
-            Text(
+            if (button.actionId in viewActionIds) Text(
                 text = if (active) "ON" else "OFF", fontSize = 11.sp, fontWeight = FontWeight.Bold
             )
         }
+    }
     }
 }
 

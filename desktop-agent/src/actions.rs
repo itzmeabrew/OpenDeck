@@ -1,5 +1,7 @@
 use std::io;
+use std::os::windows::process::CommandExt;
 
+use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
 };
@@ -11,6 +13,19 @@ pub trait Action {
 
 // The configured virtual keys are pressed in order and released in reverse order.
 pub struct Shortcut(pub Vec<u16>);
+
+pub struct Terminal;
+
+impl Action for Terminal {
+    fn execute(&self) -> io::Result<()> {
+        let root = std::env::var_os("SystemRoot")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SystemRoot is not set"))?;
+        std::process::Command::new(std::path::PathBuf::from(root).join("System32").join("cmd.exe"))
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()?;
+        Ok(())
+    }
+}
 
 fn key_event(key: u16, release: bool) -> INPUT {
     // Extended virtual keys need the E0 prefix to distinguish them from keypad keys.

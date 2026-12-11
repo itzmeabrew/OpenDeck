@@ -36,6 +36,7 @@ try {
             token = $token
             certificate = 'certificate.der'
             private_key = 'private-key.der'
+            terminal = $true
             shortcuts = @{
                 'view-1' = @(49)
                 'view-2' = @(50)
@@ -44,6 +45,10 @@ try {
                 'view-5' = @(53)
                 'view-9' = @(57)
                 'view-0' = @(48)
+                'cut' = @(17, 88)
+                'copy' = @(17, 67)
+                'paste' = @(17, 86)
+                'task-manager' = @(17, 16, 27)
             }
         }
         $config | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directoryPath 'agent.json') -Encoding utf8NoBOM
